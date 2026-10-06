@@ -91,7 +91,7 @@ sys_uptime(void)
 }
 
 int
-sys_setnice(int, int) 
+sys_setnice(void) 
 {
   int pid, nice;
   if (argint(0, &pid) < 0 || argint(1, &nice) < 0) 
@@ -102,7 +102,7 @@ sys_setnice(int, int)
 }
 
 int 
-sys_getnice(int)
+sys_getnice(void)
 {
   int pid;
   if (argint(0, &pid) < 0)
