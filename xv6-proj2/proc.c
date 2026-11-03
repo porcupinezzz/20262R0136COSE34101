@@ -216,6 +216,12 @@ fork(void)
 
   acquire(&ptable.lock);
 
+  // Assign the child's priority based on the parent's
+  if(curproc->priority >= 15)
+    np->priority = curproc->priority / 2;
+  else
+    np->priority = curproc->priority + 1;
+
   np->state = RUNNABLE;
 
   release(&ptable.lock);
