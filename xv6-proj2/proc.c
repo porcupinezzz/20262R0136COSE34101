@@ -10,6 +10,7 @@
 struct {
   struct spinlock lock;
   struct proc proc[NPROC];
+  struct proc *rqhead;         // Ready queue, next process to run first
 } ptable;
 
 static struct proc *initproc;
@@ -19,6 +20,44 @@ extern void forkret(void);
 extern void trapret(void);
 
 static void wakeup1(void *chan);
+
+// Return whether a should run before b: the lower nice value goes
+// first, and the larger pid breaks a tie.
+static int
+rqbefore(struct proc *a, struct proc *b)
+{
+  if(a->priority != b->priority)
+    return a->priority < b->priority;
+  return a->pid > b->pid;
+}
+
+// Insert p into the ready queue in sorted order. Call this whenever
+// p becomes RUNNABLE, so the queue holds exactly the RUNNABLE processes.
+// The ptable lock must be held.
+static void
+rqenqueue(struct proc *p)
+{
+  struct proc **pp;
+
+  for(pp = &ptable.rqhead; *pp != 0 && !rqbefore(p, *pp); pp = &(*pp)->rqnext)
+    ;
+  p->rqnext = *pp;
+  *pp = p;
+}
+
+// Remove and return the next process to run, or 0 if none is runnable.
+// The ptable lock must be held.
+static struct proc*
+rqdequeue(void)
+{
+  struct proc *p = ptable.rqhead;
+
+  if(p != 0){
+    ptable.rqhead = p->rqnext;
+    p->rqnext = 0;
+  }
+  return p;
+}
 
 void
 pinit(void)
@@ -151,6 +190,7 @@ userinit(void)
   acquire(&ptable.lock);
 
   p->state = RUNNABLE;
+  rqenqueue(p);
 
   release(&ptable.lock);
 }
@@ -223,6 +263,7 @@ fork(void)
     np->priority = curproc->priority + 1;
 
   np->state = RUNNABLE;
+  rqenqueue(np);
 
   release(&ptable.lock);
 
@@ -338,12 +379,9 @@ scheduler(void)
     // Enable interrupts on this processor.
     sti();
 
-    // Loop over process table looking for process to run.
+    // Take the highest-priority process from the ready queue.
     acquire(&ptable.lock);
-    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
-      if(p->state != RUNNABLE)
-        continue;
-
+    if((p = rqdequeue()) != 0){
       // Switch to chosen process.  It is the process's job
       // to release ptable.lock and then reacquire it
       // before jumping back to us.
@@ -395,6 +433,7 @@ yield(void)
 {
   acquire(&ptable.lock);  //DOC: yieldlock
   myproc()->state = RUNNABLE;
+  rqenqueue(myproc());
   sched();
   release(&ptable.lock);
 }
@@ -468,8 +507,10 @@ wakeup1(void *chan)
   struct proc *p;
 
   for(p = ptable.proc; p < &ptable.proc[NPROC]; p++)
-    if(p->state == SLEEPING && p->chan == chan)
+    if(p->state == SLEEPING && p->chan == chan){
       p->state = RUNNABLE;
+      rqenqueue(p);
+    }
 }
 
 // Wake up all processes sleeping on chan.
@@ -494,8 +535,10 @@ kill(int pid)
     if(p->pid == pid){
       p->killed = 1;
       // Wake process from sleep if necessary.
-      if(p->state == SLEEPING)
+      if(p->state == SLEEPING){
         p->state = RUNNABLE;
+        rqenqueue(p);
+      }
       release(&ptable.lock);
       return 0;
     }
