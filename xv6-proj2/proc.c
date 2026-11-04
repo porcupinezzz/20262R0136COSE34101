@@ -59,6 +59,21 @@ rqdequeue(void)
   return p;
 }
 
+// Remove p from the ready queue. The ptable lock must be held.
+static void
+rqremove(struct proc *p)
+{
+  struct proc **pp;
+
+  for(pp = &ptable.rqhead; *pp != 0; pp = &(*pp)->rqnext){
+    if(*pp == p){
+      *pp = p->rqnext;
+      p->rqnext = 0;
+      return;
+    }
+  }
+}
+
 void
 pinit(void)
 {
@@ -614,7 +629,15 @@ setnice(int pid, int nice)
   acquire(&ptable.lock);
   for( p = ptable.proc; p < &ptable.proc[NPROC]; p++){
     if(p->pid==pid){
-      p->priority = nice;
+      // Keep the ready queue sorted. trap() checks whether to yield
+      // when this system call returns.
+      if(p->state == RUNNABLE){
+        rqremove(p);
+        p->priority = nice;
+        rqenqueue(p);
+      } else {
+        p->priority = nice;
+      }
       release(&ptable.lock);
       return 0;
     }
