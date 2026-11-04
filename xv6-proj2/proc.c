@@ -438,6 +438,26 @@ yield(void)
   release(&ptable.lock);
 }
 
+// Yield only if the head of the ready queue should run before the current
+// process. This can only be true after the order of priorities has changed,
+// because the current process was the head when it was chosen.
+void
+yieldifneeded(void)
+{
+  struct proc *p = myproc();
+  int needed;
+
+  if(p == 0 || p->state != RUNNING)
+    return;
+
+  acquire(&ptable.lock);
+  needed = ptable.rqhead != 0 && rqbefore(ptable.rqhead, p);
+  release(&ptable.lock);
+
+  if(needed)
+    yield();
+}
+
 // A fork child's very first scheduling by scheduler()
 // will swtch here.  "Return" to user space.
 void

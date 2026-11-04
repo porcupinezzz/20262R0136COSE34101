@@ -120,6 +120,7 @@ void            userinit(void);
 int             wait(void);
 void            wakeup(void*);
 void            yield(void);
+void            yieldifneeded(void);
 int             setnice(int,int);
 
 // swtch.S
