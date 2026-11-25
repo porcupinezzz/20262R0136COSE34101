@@ -59,23 +59,36 @@ freerange(void *vstart, void *vend)
     kfree(p);
 }
 //PAGEBREAK: 21
-// Free the page of physical memory pointed at by v,
-// which normally should have been returned by a
-// call to kalloc().  (The exception is when
-// initializing the allocator; see kinit above.)
+// Give up one reference to the physical page at v, which
+// normally came from kalloc(). The page only goes back on the
+// free list once nobody is using it anymore. (While the
+// allocator is starting up, pages have a count of 0 and are
+// freed right away; see kinit above.)
 void
 kfree(char *v)
 {
   struct run *r;
+  uint pa = V2P(v);
 
   if((uint)v % PGSIZE || v < end || V2P(v) >= PHYSTOP)
     panic("kfree");
 
+  if(kmem.use_lock)
+    acquire(&kmem.lock);
+
+  // Decrement and check under the same lock. Otherwise two
+  // processes could both see 0 and free the page twice.
+  if(get_refcount(pa) > 0)
+    dec_refcount(pa);
+  if(get_refcount(pa) > 0){
+    if(kmem.use_lock)
+      release(&kmem.lock);
+    return;
+  }
+
   // Fill with junk to catch dangling refs.
   memset(v, 1, PGSIZE);
 
-  if(kmem.use_lock)
-    acquire(&kmem.lock);
   r = (struct run*)v;
   r->next = kmem.freelist;
   kmem.freelist = r;
@@ -97,8 +110,10 @@ kalloc(void)
   if(kmem.use_lock)
     acquire(&kmem.lock);
   r = kmem.freelist;
-  if(r)
+  if(r){
     kmem.freelist = r->next;
+    inc_refcount(V2P(r));
+  }
 
   pmem.num_free_pages--;
 
@@ -113,20 +128,25 @@ freemem(void)
   return pmem.num_free_pages;
 }
 
+// How many page tables or kernel users hold the page at pa.
 uint
 get_refcount(uint pa)
 {
-  return 0;
+  return pmem.refcount[pa >> PGSHIFT];
 }
 
+// Count one more user of the page at pa. The update is
+// atomic, so this is safe to call without kmem.lock.
 void
 inc_refcount(uint pa)
 {
-  return;
+  __sync_fetch_and_add(&pmem.refcount[pa >> PGSHIFT], 1);
 }
 
-void  
+// Count one less user of the page at pa. This only changes
+// the counter, freeing the page is left to kfree().
+void
 dec_refcount(uint pa)
 {
-  return;
+  __sync_fetch_and_sub(&pmem.refcount[pa >> PGSHIFT], 1);
 }
