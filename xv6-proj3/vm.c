@@ -385,16 +385,42 @@ copyout(pde_t *pgdir, uint va, void *p, uint len)
   return 0;
 }
 
-void
+// Called on a page fault; %cr2 holds the faulting address.
+// If the page is copy-on-write, make it writable for the current
+// process and return 0 so the write can be retried. Return -1 for
+// a bad access, or if there is no memory left for the copy.
+int
 page_fault(void)
 {
-  uint va = rcr2();
-  if(va < 0) {
-    panic("Invalid access");
-    return;
+  uint va, pa;
+  pte_t *pte;
+  char *mem;
+  struct proc *curproc = myproc();
+
+  va = rcr2();
+  if(curproc == 0 || va >= KERNBASE)
+    return -1;
+  if((pte = walkpgdir(curproc->pgdir, (void*)va, 0)) == 0)
+    return -1;
+  // Only copy-on-write user pages are present but not writable.
+  if(!(*pte & PTE_P) || (*pte & PTE_W))
+    return -1;
+
+  pa = PTE_ADDR(*pte);
+  if(get_refcount(pa) > 1){
+    // Someone else also uses this page, so make our own copy.
+    if((mem = kalloc()) == 0)
+      return -1;
+    memmove(mem, (char*)P2V(pa), PGSIZE);
+    *pte = V2P(mem) | PTE_FLAGS(*pte) | PTE_W;
+    lcr3(V2P(curproc->pgdir));
+    kfree((char*)P2V(pa));  // we no longer use the old page
+  } else {
+    // Nobody else uses this page, so no copy is needed.
+    *pte |= PTE_W;
+    lcr3(V2P(curproc->pgdir));
   }
-  
-  return;
+  return 0;
 }
 
 //PAGEBREAK!
