@@ -367,13 +367,30 @@ iunlockput(struct inode *ip)
 // are listed in ip->addrs[].  The next NINDIRECT blocks are
 // listed in block ip->addrs[NDIRECT].
 
+// Return the disk block address held in entry idx of the
+// indirect block blockno, allocating a block for it if needed.
+static uint
+indirectmap(uint dev, uint blockno, uint idx)
+{
+  uint addr, *a;
+  struct buf *bp;
+
+  bp = bread(dev, blockno);
+  a = (uint*)bp->data;
+  if((addr = a[idx]) == 0){
+    a[idx] = addr = balloc(dev);
+    log_write(bp);
+  }
+  brelse(bp);
+  return addr;
+}
+
 // Return the disk block address of the nth block in inode ip.
 // If there is no such block, bmap allocates one.
 static uint
 bmap(struct inode *ip, uint bn)
 {
-  uint addr, *a;
-  struct buf *bp;
+  uint addr;
 
   if(bn < NDIRECT){
     if((addr = ip->addrs[bn]) == 0)
@@ -386,17 +403,29 @@ bmap(struct inode *ip, uint bn)
     // Load indirect block, allocating if necessary.
     if((addr = ip->addrs[NDIRECT]) == 0)
       ip->addrs[NDIRECT] = addr = balloc(ip->dev);
-    bp = bread(ip->dev, addr);
-    a = (uint*)bp->data;
-    if((addr = a[bn]) == 0){
-      a[bn] = addr = balloc(ip->dev);
-      log_write(bp);
-    }
-    brelse(bp);
-    return addr;
+    return indirectmap(ip->dev, addr, bn);
   }
 
   panic("bmap: out of range");
+}
+
+// Free every data block listed in the indirect block blockno,
+// then free the indirect block itself.
+static void
+indirectfree(uint dev, uint blockno)
+{
+  int i;
+  struct buf *bp;
+  uint *a;
+
+  bp = bread(dev, blockno);
+  a = (uint*)bp->data;
+  for(i = 0; i < NINDIRECT; i++){
+    if(a[i])
+      bfree(dev, a[i]);
+  }
+  brelse(bp);
+  bfree(dev, blockno);
 }
 
 // Truncate inode (discard contents).
@@ -407,9 +436,7 @@ bmap(struct inode *ip, uint bn)
 static void
 itrunc(struct inode *ip)
 {
-  int i, j;
-  struct buf *bp;
-  uint *a;
+  int i;
 
   for(i = 0; i < NDIRECT; i++){
     if(ip->addrs[i]){
@@ -419,14 +446,7 @@ itrunc(struct inode *ip)
   }
 
   if(ip->addrs[NDIRECT]){
-    bp = bread(ip->dev, ip->addrs[NDIRECT]);
-    a = (uint*)bp->data;
-    for(j = 0; j < NINDIRECT; j++){
-      if(a[j])
-        bfree(ip->dev, a[j]);
-    }
-    brelse(bp);
-    bfree(ip->dev, ip->addrs[NDIRECT]);
+    indirectfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
   }
 
